@@ -4,13 +4,13 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Button } from "@/components/ui/button";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { Link } from "react-router-dom";
-import { Trophy, Crown, Megaphone, Check, Building2, Gavel, MessageCircle } from "lucide-react";
+import { Trophy, Crown, Megaphone, Check, Building2, Gavel, MessageCircle, Download } from "lucide-react";
 import { formatMoney } from "@/lib/currency";
 import { generateLakhBoxPlan } from "@/lib/lakhboxEngine";
 import { logAudit } from "@/lib/audit";
 import { useAdminCountry } from "@/lib/AdminCountryContext";
 import { useToast } from "@/components/ui/use-toast";
-import { sendPayoutReceipt } from "@/lib/sendReceipts";
+import { sendPayoutReceipt, downloadPayoutReceipt } from "@/lib/sendReceipts";
 
 // "2026-09-05" -> "5 Sep 2026" (parsed by hand so it never shifts with the timezone)
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -165,13 +165,22 @@ export default function Winners() {
   // Sends the winner their payout receipt as a PDF over WhatsApp.
   const sendReceipt = async (w) => {
     try {
-      await sendPayoutReceipt({ winner: w, prof: profileOf(w.member_profile_id), group, plan });
+      const { filePath } = await sendPayoutReceipt({ winner: w, prof: profileOf(w.member_profile_id), group, plan });
       const sentAt = new Date().toISOString();
-      await base44.entities.Winner.update(w.id, { receipt_sent_at: sentAt });
-      setWinners((ws) => ws.map((x) => (x.id === w.id ? { ...x, receipt_sent_at: sentAt } : x)));
+      const saved = { receipt_sent_at: sentAt, ...(filePath ? { receipt_file_path: filePath } : {}) };
+      await base44.entities.Winner.update(w.id, saved);
+      setWinners((ws) => ws.map((x) => (x.id === w.id ? { ...x, ...saved } : x)));
       toast({ title: "Payout receipt sent", description: `${w.member_name} got the PDF on WhatsApp.` });
     } catch (e) {
       toast({ title: "Marked paid, but the receipt wasn't sent", description: `${e.message || e} — use "Send receipt" to retry.`, variant: "destructive" });
+    }
+  };
+
+  const downloadReceipt = async (w) => {
+    try {
+      await downloadPayoutReceipt({ winner: w, prof: profileOf(w.member_profile_id), group, plan });
+    } catch (e) {
+      toast({ title: "Couldn't open the receipt", description: e.message || String(e), variant: "destructive" });
     }
   };
 
@@ -325,6 +334,15 @@ export default function Winners() {
                     <td className="px-5 py-3 text-right">
                       {w.status === "paid" ? (
                         <span className="inline-flex items-center gap-2 justify-end">
+                          {w.member_profile_id && (
+                            <button
+                              onClick={() => downloadReceipt(w)}
+                              title="Open or download the payout receipt PDF"
+                              className="text-xs px-2.5 py-1 rounded-full bg-muted text-muted-foreground hover:bg-muted/70 flex items-center gap-1"
+                            >
+                              <Download className="w-3 h-3" /> Receipt
+                            </button>
+                          )}
                           {canSendReceipt(w) && (
                             <button
                               onClick={() => sendReceipt(w)}

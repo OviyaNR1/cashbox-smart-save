@@ -2,6 +2,8 @@ import { base44 } from "@/api/base44Client";
 import { generateInvoicePdf, generatePayoutReceiptPdf } from "@/lib/pdf";
 import { sendWhatsAppMessage } from "@/lib/sendWhatsAppMessage";
 import { formatMoney } from "@/lib/currency";
+import { supabase } from "@/api/base44Client";
+import { getSignedUrl } from "@/lib/storage";
 
 // Receipts go out over WhatsApp as the PDF itself, attached to the message
 // (approved templates with a PDF header) -- never as a link.
@@ -71,13 +73,33 @@ export async function sendInstallmentReceiptById(paymentId, prof) {
   return sendInstallmentReceipt({ ...data, prof: prof || data.prof });
 }
 
-// The prize payout receipt, sent when the admin marks a winner as paid.
+// The prize payout receipt, sent when the admin marks a winner as paid. A copy of the
+// PDF is kept in the private "payout-receipts" bucket (one file per winner) so it can
+// be opened or downloaded later; returns { filePath } (null if the copy couldn't be saved,
+// which never stops the WhatsApp send).
+const PAYOUT_BUCKET = "payout-receipts";
+
+async function buildPayoutPdf({ winner, prof, group, plan, returnFile }) {
+  // The day the admin clicked Mark paid (stored on the winner), so a receipt that is
+  // sent, resent or downloaded later still carries the real payment date.
+  const paidDate = new Date(winner.paid_at || Date.now()).toLocaleDateString("en-CA");
+  return generatePayoutReceiptPdf({ winner, member: prof, group, plan, paidDate, paidBy: "CashBox", paidVia: "UPI", returnFile });
+}
+
 export async function sendPayoutReceipt({ winner, prof, group, plan }) {
   if (!prof?.mobile) throw new Error("The winner has no phone number on file.");
-  // The day the admin clicked Mark paid (stored on the winner), so a receipt that
-  // is sent or resent later still carries the real payment date.
-  const paidDate = new Date(winner.paid_at || Date.now()).toLocaleDateString("en-CA");
-  const { blob, filename } = await generatePayoutReceiptPdf({ winner, member: prof, group, plan, paidDate, paidBy: "CashBox", paidVia: "UPI", returnFile: true });
+  const { blob, filename } = await buildPayoutPdf({ winner, prof, group, plan, returnFile: true });
+
+  let filePath = null;
+  try {
+    const path = `${winner.group_id}/${winner.id}.pdf`;
+    const { error } = await supabase.storage.from(PAYOUT_BUCKET).upload(path, blob, { contentType: "application/pdf", upsert: true });
+    if (error) throw error;
+    filePath = path;
+  } catch (err) {
+    console.error("Could not save a copy of the payout receipt:", err);
+  }
+
   const base64 = await blobToBase64(blob);
   await sendWhatsAppMessage({
     phone: prof.mobile,
@@ -87,4 +109,15 @@ export async function sendPayoutReceipt({ winner, prof, group, plan }) {
     memberProfileId: prof.id,
     purpose: "payout_receipt_pdf",
   });
+  return { filePath };
+}
+
+// Opens the saved copy when there is one, otherwise rebuilds the same PDF from the record.
+export async function downloadPayoutReceipt({ winner, prof, group, plan }) {
+  if (winner.receipt_file_path) {
+    const url = await getSignedUrl(PAYOUT_BUCKET, winner.receipt_file_path, 300);
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await buildPayoutPdf({ winner, prof, group, plan, returnFile: false });
 }
