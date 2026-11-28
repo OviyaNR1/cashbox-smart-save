@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
-import { Plus, Check, X, FileText, Search, Image, MessageCircle, MessageCircleOff } from "lucide-react";
+import { Plus, Check, X, FileText, Search, Image, MessageCircle, MessageCircleOff, Loader2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { formatMoney } from "@/lib/currency";
 import { logAudit } from "@/lib/audit";
@@ -285,16 +285,22 @@ export default function Payments() {
   // alreadyPaid check below can't see it — each extra click used to bump
   // the ticket's paid_installments / total_paid again.
   const approvingIds = useRef(new Set());
+  // Same ids, as state, so the row's buttons can show "working" and disable.
+  const [busyIds, setBusyIds] = useState(new Set());
 
-  const approve = async (p) => {
+  const runOnce = async (p, action) => {
     if (approvingIds.current.has(p.id)) return;
     approvingIds.current.add(p.id);
+    setBusyIds(new Set(approvingIds.current));
     try {
-      await approveOnce(p);
+      await action(p);
     } finally {
       approvingIds.current.delete(p.id);
+      setBusyIds(new Set(approvingIds.current));
     }
   };
+
+  const approve = (p) => runOnce(p, approveOnce);
 
   const approveOnce = async (p) => {
     const current = await base44.entities.Payment.get(p.id);
@@ -330,7 +336,9 @@ export default function Payments() {
     load();
   };
 
-  const reject = async (p) => {
+  const reject = (p) => runOnce(p, rejectOnce);
+
+  const rejectOnce = async (p) => {
     await base44.entities.Payment.update(p.id, { status: "failed" });
     logAudit({ module: "Payments", action: "reject", record_id: p.id, details: `Rejected payment ${p.transaction_id || p.id.slice(0, 8)}` });
     // A rejection can still be the last unresolved row in someone else's
@@ -493,10 +501,10 @@ export default function Payments() {
                       <div className="flex items-center justify-end gap-1">
                         {p.status === "pending" && (
                           <>
-                            <button onClick={() => approve(p)} className="p-1.5 rounded-lg hover:bg-emerald-500/10 text-emerald-400" title="Approve">
-                              <Check className="w-4 h-4" />
+                            <button onClick={() => approve(p)} disabled={busyIds.has(p.id)} className="p-1.5 rounded-lg hover:bg-emerald-500/10 text-emerald-400 disabled:opacity-60 disabled:cursor-wait" title={busyIds.has(p.id) ? "Working…" : "Approve"}>
+                              {busyIds.has(p.id) ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
                             </button>
-                            <button onClick={() => reject(p)} className="p-1.5 rounded-lg hover:bg-rose-500/10 text-destructive" title="Reject">
+                            <button onClick={() => reject(p)} disabled={busyIds.has(p.id)} className="p-1.5 rounded-lg hover:bg-rose-500/10 text-destructive disabled:opacity-40 disabled:cursor-wait" title="Reject">
                               <X className="w-4 h-4" />
                             </button>
                           </>
