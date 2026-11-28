@@ -192,16 +192,8 @@ export default function Payments() {
         collected_by: me.email || "admin",
         etransfer_screenshot_url: form.screenshotPath || undefined,
       });
-      // Read the membership fresh right before incrementing — `memberships`
-      // in component state is only fetched once on mount, so basing the
-      // increment on it silently under-counts when recording more than one
-      // payment for the same member in a single page session (each call
-      // would add 1 to the same stale starting value instead of stacking).
-      const freshMs = await base44.entities.GroupMembership.get(ms.id);
-      await base44.entities.GroupMembership.update(ms.id, {
-        paid_installments: (freshMs?.paid_installments || 0) + 1,
-        total_paid: (freshMs?.total_paid || 0) + t.amount,
-      });
+      // paid_installments / total_paid are maintained by the database
+      // (payments_apply_to_membership_counters) from this row's status.
       logAudit({ module: "Payments", action: "create", record_id: created.id, details: `Recorded ${form.method} payment of ${t.amount} (txn ${batchId}) for ${profileOf(ms.member_profile_id)?.full_name || "member"} (chit #${ms.chit_number || ms.ticket_number})` });
       if (!firstCreated) firstCreated = created;
     }
@@ -321,16 +313,8 @@ export default function Payments() {
       return;
     }
     await base44.entities.Payment.update(p.id, { status: "success" });
-    // Same staleness issue as record() above — fetch fresh rather than
-    // trusting the once-loaded `memberships` state, so approving several
-    // pending payments in a row doesn't lose all but the last increment.
-    const freshMs = await base44.entities.GroupMembership.get(p.membership_id);
-    if (freshMs) {
-      await base44.entities.GroupMembership.update(freshMs.id, {
-        paid_installments: (freshMs.paid_installments || 0) + 1,
-        total_paid: (freshMs.total_paid || 0) + (p.amount || 0),
-      });
-    }
+    // The ticket's paid_installments / total_paid move with this status
+    // change inside the database, once, however many times it's requested.
     logAudit({ module: "Payments", action: "approve", record_id: p.id, details: `Approved payment ${p.transaction_id || p.id.slice(0, 8)}` });
     await maybeSendBatchReceipt({ ...p, status: "success" });
     load();
