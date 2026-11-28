@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -280,7 +280,28 @@ export default function Payments() {
     }
   };
 
+  // Ids of payments whose approval is mid-flight. A repeat click lands
+  // before the first one has re-rendered the row as "success", so the
+  // alreadyPaid check below can't see it — each extra click used to bump
+  // the ticket's paid_installments / total_paid again.
+  const approvingIds = useRef(new Set());
+
   const approve = async (p) => {
+    if (approvingIds.current.has(p.id)) return;
+    approvingIds.current.add(p.id);
+    try {
+      await approveOnce(p);
+    } finally {
+      approvingIds.current.delete(p.id);
+    }
+  };
+
+  const approveOnce = async (p) => {
+    const current = await base44.entities.Payment.get(p.id);
+    if (current && current.status === "success") {
+      load();
+      return;
+    }
     const alreadyPaid = (payments || []).find(
       (other) => other.id !== p.id && other.membership_id === p.membership_id
         && other.installment_number === p.installment_number && other.status === "success"
